@@ -13,6 +13,8 @@ class Settings(BaseSettings):
     OPENAI_API_KEY: str = ""
     ANTHROPIC_API_KEY: str = ""
     GOOGLE_API_KEY: str = ""
+    HF_API_TOKEN: str = ""
+    FINBERT_API_URL: str = ""  # Optional Colab/Kaggle tunnel URL for ProsusAI/finbert
     POLYGON_API_KEY: str = ""
     FINNHUB_API_KEY: str = ""
     JWT_SECRET: str = "change-me-in-production-32-chars-min"

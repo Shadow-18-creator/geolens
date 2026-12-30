@@ -5,9 +5,9 @@ import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { PageWrapper } from '@/components/layout/PageWrapper';
 import { SeverityBadge } from '@/components/shared/SeverityBadge';
-import { fetchEvent } from '@/lib/api';
+import { fetchEvent, analyzeSentiment } from '@/lib/api';
 import { directionColor, formatDate } from '@/lib/utils';
-import { ArrowLeft, Globe, ExternalLink, Newspaper, ShieldAlert } from 'lucide-react';
+import { ArrowLeft, Globe, ExternalLink, Newspaper, ShieldAlert, Activity } from 'lucide-react';
 
 interface EventDetailPageProps {
   params: { id: string };
@@ -17,6 +17,12 @@ export default function EventDetailPage({ params }: EventDetailPageProps) {
   const { data: event, isLoading, isError } = useQuery({
     queryKey: ['event-detail', params.id],
     queryFn: () => fetchEvent(params.id) as Promise<any>,
+  });
+
+  const { data: sentiment } = useQuery({
+    queryKey: ['event-sentiment', params.id],
+    queryFn: () => analyzeSentiment(`${event.title}. ${event.summary}`),
+    enabled: Boolean(event?.title),
   });
 
   if (isLoading) {
@@ -91,6 +97,45 @@ export default function EventDetailPage({ params }: EventDetailPageProps) {
               </span>
             ))}
           </div>
+
+          {/* FinBERT Sentiment Bar */}
+          {sentiment && (
+            <div className="mt-4 pt-4 border-t border-slate-800/80 flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="flex items-center gap-2.5">
+                <Activity className="w-4 h-4 text-indigo-400" />
+                <span className="text-xs font-semibold text-slate-200">FinBERT Sentiment:</span>
+                <span
+                  className={`text-xs font-bold uppercase px-2 py-0.5 rounded-full border ${
+                    sentiment.label === 'positive'
+                      ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                      : sentiment.label === 'negative'
+                      ? 'bg-rose-500/10 text-rose-300 border-rose-500/30'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  {sentiment.label} ({Math.round(sentiment.confidence * 100)}%)
+                </span>
+                <span className="text-[10px] font-mono text-slate-500">via {sentiment.source}</span>
+              </div>
+
+              <div className="flex items-center gap-3 text-[11px] text-slate-400">
+                {(['positive', 'neutral', 'negative'] as const).map((k) => {
+                  const pct = Math.round((sentiment.scores?.[k] ?? 0) * 100);
+                  const bar =
+                    k === 'positive' ? 'bg-emerald-500' : k === 'negative' ? 'bg-rose-500' : 'bg-slate-500';
+                  return (
+                    <div key={k} className="flex items-center gap-1.5">
+                      <span className="capitalize">{k}</span>
+                      <div className="w-14 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                        <div className={`h-full rounded-full ${bar}`} style={{ width: `${pct}%` }} />
+                      </div>
+                      <span className="font-mono text-slate-300">{pct}%</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Impacted Companies Table */}

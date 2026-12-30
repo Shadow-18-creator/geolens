@@ -79,6 +79,21 @@ export async function fetchEvent(eventId: string): Promise<EventDetail> {
   return apiFetch<EventDetail>(`/api/v1/events/${eventId}`)
 }
 
+export interface SentimentResponse {
+  label: 'positive' | 'negative' | 'neutral'
+  direction: 'positive' | 'negative' | 'mixed' | 'uncertain'
+  confidence: number
+  scores: Record<string, number>
+  source: string
+}
+
+export async function analyzeSentiment(text: string): Promise<SentimentResponse> {
+  return apiFetch<SentimentResponse>('/api/v1/events/sentiment', {
+    method: 'POST',
+    body: JSON.stringify({ text }),
+  })
+}
+
 export async function fetchEventExposures(
   eventId: string
 ): Promise<{ company: CompanyOverview; exposure: EventExposure }[]> {

@@ -1,104 +1,54 @@
-from decimal import Decimal
-from typing import Optional
+"""Calculate basic financial ratios directly from database rows (no AI guessing)."""
 from app.schemas.company import CompanyRatios
 
 
+def _safe_divide(numerator: float | None, denominator: float | None) -> float | None:
+    """Divide two numbers safely, returning None if missing or zero."""
+    if numerator is None or not denominator:
+        return None
+    return round(float(numerator) / float(denominator), 2)
+
+
+def _sum_last_4_quarters(fundamentals: list, field: str) -> float | None:
+    """Sum a field across the 4 most recent quarters (trailing 12 months)."""
+    if len(fundamentals) < 4:
+        return None
+    return sum(float(getattr(row, field) or 0) for row in fundamentals[:4])
+
+
 def compute_ratios(fundamentals: list, prices: list) -> CompanyRatios:
-    """
-    Compute financial ratios deterministically from DB data.
-    Numbers NEVER come from LLM memory.
-    """
+    """Return key valuation, debt, margin, and growth ratios for a company."""
     if not fundamentals:
         return CompanyRatios()
 
     latest = fundamentals[0]
-
-    def safe_div(num, den):
-        try:
-            if den is None or den == 0:
-                return None
-            return round(float(num) / float(den), 2)
-        except (TypeError, ZeroDivisionError):
-            return None
-
-    # P/E TTM: market cap / TTM net income
-    # Use latest price * shares_diluted as market cap approximation
     latest_price = float(prices[0].adj_close) if prices else None
-    shares = latest.shares_diluted
-    mkt_cap = (latest_price * shares) if (latest_price and shares) else None
+    market_cap = (latest_price * latest.shares_diluted) if (latest_price and latest.shares_diluted) else None
 
-    # TTM net income: sum last 4 quarters
-    ttm_net_income = None
-    if len(fundamentals) >= 4:
-        try:
-            ttm_net_income = sum(float(f.net_income_usd or 0) for f in fundamentals[:4])
-        except (TypeError, ValueError):
-            ttm_net_income = None
-
-    pe_ttm = safe_div(mkt_cap, ttm_net_income) if (mkt_cap and ttm_net_income and ttm_net_income > 0) else None
-
-    # TTM EBITDA
-    ttm_ebitda = None
-    if len(fundamentals) >= 4:
-        try:
-            ttm_ebitda = sum(float(f.ebitda_usd or 0) for f in fundamentals[:4])
-        except (TypeError, ValueError):
-            ttm_ebitda = None
-
-    # EV = market cap + total debt - cash
     total_debt = float(latest.total_debt_usd or 0)
     cash = float(latest.cash_usd or 0)
-    ev = (mkt_cap + total_debt - cash) if mkt_cap else None
-    ev_ebitda = safe_div(ev, ttm_ebitda) if (ev and ttm_ebitda and ttm_ebitda > 0) else None
+    enterprise_value = (market_cap + total_debt - cash) if market_cap else None
 
-    # Debt/Equity simplified metric
-    debt_to_equity = safe_div(total_debt, mkt_cap) if mkt_cap else None
+    ttm_revenue = _sum_last_4_quarters(fundamentals, "revenue_usd")
+    ttm_net_income = _sum_last_4_quarters(fundamentals, "net_income_usd")
+    ttm_ebitda = _sum_last_4_quarters(fundamentals, "ebitda_usd")
+    ttm_fcf = _sum_last_4_quarters(fundamentals, "fcf_usd")
+    ttm_gross = _sum_last_4_quarters(fundamentals, "gross_profit_usd")
 
-    # FCF Margin: fcf / revenue (TTM)
-    ttm_revenue = None
-    if len(fundamentals) >= 4:
-        try:
-            ttm_revenue = sum(float(f.revenue_usd or 0) for f in fundamentals[:4])
-        except (TypeError, ValueError):
-            ttm_revenue = None
+    pe_ttm = _safe_divide(market_cap, ttm_net_income) if (ttm_net_income and ttm_net_income > 0) else None
+    ev_ebitda = _safe_divide(enterprise_value, ttm_ebitda) if (ttm_ebitda and ttm_ebitda > 0) else None
+    debt_to_equity = _safe_divide(total_debt, market_cap)
 
-    ttm_fcf = None
-    if len(fundamentals) >= 4:
-        try:
-            ttm_fcf = sum(float(f.fcf_usd or 0) for f in fundamentals[:4])
-        except (TypeError, ValueError):
-            ttm_fcf = None
+    fcf_margin_pct = round(ttm_fcf / ttm_revenue * 100, 1) if (ttm_fcf is not None and ttm_revenue and ttm_revenue > 0) else None
+    gross_margin_pct = round(ttm_gross / ttm_revenue * 100, 1) if (ttm_gross is not None and ttm_revenue and ttm_revenue > 0) else None
 
-    fcf_margin_pct = None
-    if ttm_fcf is not None and ttm_revenue and ttm_revenue > 0:
-        fcf_margin_pct = round(ttm_fcf / ttm_revenue * 100, 1)
-
-    # Gross Margin TTM
-    ttm_gross = None
-    if len(fundamentals) >= 4:
-        try:
-            ttm_gross = sum(float(f.gross_profit_usd or 0) for f in fundamentals[:4])
-        except (TypeError, ValueError):
-            ttm_gross = None
-
-    gross_margin_pct = None
-    if ttm_gross is not None and ttm_revenue and ttm_revenue > 0:
-        gross_margin_pct = round(ttm_gross / ttm_revenue * 100, 1)
-
-    # 5-Year Revenue CAGR
+    # 5-year revenue growth rate (requires at least 20 quarters of history)
     rev_cagr_5y_pct = None
-    if len(fundamentals) >= 20:  # ~5 years of quarters
-        try:
-            oldest_rev = float(fundamentals[19].revenue_usd or 0)
-            newest_rev = float(fundamentals[0].revenue_usd or 0)
-            if oldest_rev > 0 and newest_rev > 0:
-                cagr = ((newest_rev * 4) / (oldest_rev * 4)) ** (1 / 5) - 1
-                rev_cagr_5y_pct = round(cagr * 100, 1)
-        except (TypeError, ValueError, ZeroDivisionError):
-            pass
-
-    # ROE: placeholder (would need stockholders' equity)
-    roe_pct = None
+    if len(fundamentals) >= 20:
+        oldest_rev = float(fundamentals[19].revenue_usd or 0)
+        newest_rev = float(latest.revenue_usd or 0)
+        if oldest_rev > 0 and newest_rev > 0:
+            rev_cagr_5y_pct = round(((newest_rev / oldest_rev) ** (1 / 5) - 1) * 100, 1)
 
     return CompanyRatios(
         pe_ttm=pe_ttm,
@@ -107,5 +57,5 @@ def compute_ratios(fundamentals: list, prices: list) -> CompanyRatios:
         fcf_margin_pct=fcf_margin_pct,
         gross_margin_pct=gross_margin_pct,
         rev_cagr_5y_pct=rev_cagr_5y_pct,
-        roe_pct=roe_pct,
+        roe_pct=None,  # Requires stockholders' equity from balance sheet
     )
