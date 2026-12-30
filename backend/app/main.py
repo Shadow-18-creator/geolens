@@ -7,6 +7,7 @@ from app.routers.events import router as events_router
 from app.routers.reports import router as reports_router, jobs_router
 from app.routers.chat import router as chat_router
 from app.routers.watchlists import router as watchlists_router
+from app.routers.studio import router as studio_router
 import logging
 
 logging.basicConfig(level=logging.INFO)
@@ -42,6 +43,7 @@ app.include_router(reports_router, prefix="/api/v1/reports", tags=["Reports"])
 app.include_router(jobs_router, prefix="/api/v1/jobs", tags=["Jobs"])
 app.include_router(chat_router, prefix="/api/v1/chat", tags=["Chat"])
 app.include_router(watchlists_router, prefix="/api/v1/watchlists", tags=["Watchlists"])
+app.include_router(studio_router, prefix="/api/v1/studio", tags=["AI Studio"])
 
 
 @app.get("/health", tags=["Health"])

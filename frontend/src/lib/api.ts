@@ -145,6 +145,82 @@ export async function fetchWatchlistItems(watchlistId: string): Promise<Watchlis
   return apiFetch<WatchlistItem[]>(`/api/v1/watchlists/${watchlistId}/items`)
 }
 
+// AI Studio & RAG Folder
+export async function fetchRagFiles(): Promise<{ files: { filename: string; size_bytes: number; chunk_count: number }[] }> {
+  return apiFetch('/api/v1/studio/rag/files')
+}
+
+export async function addRagNote(filename: string, content: string) {
+  return apiFetch('/api/v1/studio/rag/notes', {
+    method: 'POST',
+    body: JSON.stringify({ filename, content }),
+  })
+}
+
+export async function deleteRagFile(filename: string) {
+  return apiFetch(`/api/v1/studio/rag/files/${encodeURIComponent(filename)}`, {
+    method: 'DELETE',
+  })
+}
+
+export async function searchRag(query: string): Promise<{ results: { citation_key: string; filename: string; score: number; excerpt: string }[] }> {
+  return apiFetch('/api/v1/studio/rag/search', {
+    method: 'POST',
+    body: JSON.stringify({ query, top_k: 4 }),
+  })
+}
+
+export async function studioGenerate(prompt: string): Promise<{ answer: string; sources: any[]; engine: string }> {
+  return apiFetch('/api/v1/studio/generate', {
+    method: 'POST',
+    body: JSON.stringify({ prompt }),
+  })
+}
+
+export async function studioArticle(topic: string, ticker?: string): Promise<{ title: string; markdown: string; sources: any[]; engine: string }> {
+  return apiFetch('/api/v1/studio/article', {
+    method: 'POST',
+    body: JSON.stringify({ topic, ticker: ticker || undefined }),
+  })
+}
+
+export async function studioReport(title: string, ticker?: string): Promise<{ title: string; markdown: string; sources: any[]; engine: string }> {
+  return apiFetch('/api/v1/studio/report', {
+    method: 'POST',
+    body: JSON.stringify({ title, ticker: ticker || undefined }),
+  })
+}
+
+export async function studioExportPdf(title: string, markdown: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/v1/studio/pdf`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title, markdown }),
+  })
+  if (!res.ok) throw new Error('PDF export failed')
+  const blob = await res.blob()
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = 'geolens-studio.pdf'
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+export async function studioGraph(mode: string, ticker: string, chart_type: string): Promise<{ title: string; chart_type: string; x_key: string; y_key: string; data: { label: string; value: number }[] }> {
+  return apiFetch('/api/v1/studio/graph', {
+    method: 'POST',
+    body: JSON.stringify({ mode, ticker, chart_type }),
+  })
+}
+
+export async function studioMindMap(topic: string, ticker?: string): Promise<{ root: string; branches: { label: string; children: string[] }[]; mermaid: string }> {
+  return apiFetch('/api/v1/studio/mindmap', {
+    method: 'POST',
+    body: JSON.stringify({ topic, ticker: ticker || undefined }),
+  })
+}
+
 // Chat streaming
 export function streamChat(
   question: string,

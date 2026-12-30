@@ -11,7 +11,8 @@ import {
   TrendingUp, 
   ShieldCheck, 
   Settings,
-  Compass
+  Compass,
+  Wand2
 } from 'lucide-react';
 
 const NAV_ITEMS = [
@@ -19,6 +20,7 @@ const NAV_ITEMS = [
   { label: 'Geopolitical Events', icon: Globe, href: '/events' },
   { label: 'Research Chat', icon: MessageSquare, href: '/chat' },
   { label: 'Company Reports', icon: FileText, href: '/reports' },
+  { label: 'AI Studio', icon: Wand2, href: '/studio' },
 ];
 
 export function Sidebar() {

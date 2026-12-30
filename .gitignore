@@ -23,6 +23,9 @@ venv/
 *.sqlite
 *.sqlite3
 
+# Local uploaded RAG documents
+backend/data/rag_folder/
+
 # Environment & secrets
 .env
 .env.local
