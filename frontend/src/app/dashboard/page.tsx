@@ -6,6 +6,7 @@ import { PageWrapper } from '@/components/layout/PageWrapper';
 import { WatchlistSummary } from '@/components/dashboard/WatchlistSummary';
 import { EventCard } from '@/components/dashboard/EventCard';
 import { DailyBrief } from '@/components/dashboard/DailyBrief';
+import { ParticleRays } from '@/components/shared/ParticleRays';
 import { fetchEvents, fetchCompanyList } from '@/lib/api';
 import { ShieldCheck, Plus, Sparkles, Filter } from 'lucide-react';
 import Link from 'next/link';
@@ -94,6 +95,38 @@ export default function DashboardPage() {
         </div>
       }
     >
+      {/* Ambient ParticleRays Feature Banner */}
+      <div className="relative overflow-hidden rounded-2xl border border-slate-800/80 bg-[#0B1120]/90 p-5 mb-2">
+        <div className="absolute inset-0 opacity-70">
+          <ParticleRays
+            color="#ff4d3d"
+            particleColor="#ff9270"
+            angle={0}
+            spread={1}
+            particleCount={16500}
+            sparkle={1}
+            rippleStrength={1}
+            intro={true}
+          />
+        </div>
+        <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-rose-300/90">
+              Live World-to-Company Radar
+            </p>
+            <h2 className="text-sm font-semibold text-white mt-0.5">
+              See which global events touch your watchlist — with citations, not guesses.
+            </h2>
+          </div>
+          <Link
+            href="/events"
+            className="shrink-0 inline-flex items-center px-3.5 py-1.5 rounded-lg bg-slate-950/70 hover:bg-slate-900 border border-white/15 text-xs font-medium text-slate-100 transition-colors"
+          >
+            Explore Events →
+          </Link>
+        </div>
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-7">
         {/* Left Column: Watchlist Panel (4 cols) */}
         <div className="lg:col-span-4 space-y-6">
