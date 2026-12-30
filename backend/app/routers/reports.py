@@ -14,8 +14,7 @@ from app.models.db import (
     Event,
 )
 from app.schemas.report import ReportResponse, JobStatus, ReportSource
-from app.agents.fundamentals import compute_ratios
-from app.agents.critic import critique_report
+from app.agents.orchestrator import run_report_swarm
 from app.utils.pdf import markdown_to_pdf_bytes
 from datetime import datetime, timezone, timedelta
 import uuid
@@ -28,11 +27,10 @@ jobs_router = APIRouter()
 
 
 async def _generate_report_in_process(job_id: str, company_id: int, ticker: str, cache_key: str):
-    """Run report generation in-process using FastAPI BackgroundTasks (no Celery/Redis required)."""
+    """Run the parallel agent swarm in the background and save the cited report."""
     async with AsyncSessionLocal() as db:
         job_uuid = uuid.UUID(job_id)
-        result = await db.execute(select(Job).where(Job.id == job_uuid))
-        job = result.scalar_one_or_none()
+        job = (await db.execute(select(Job).where(Job.id == job_uuid))).scalar_one_or_none()
         if not job:
             return
 
@@ -40,116 +38,52 @@ async def _generate_report_in_process(job_id: str, company_id: int, ticker: str,
             job.status = "running"
             await db.commit()
 
-            comp_res = await db.execute(select(Company).where(Company.id == company_id))
-            company = comp_res.scalar_one_or_none()
+            company = (await db.execute(select(Company).where(Company.id == company_id))).scalar_one_or_none()
             if not company:
                 raise ValueError("Company not found")
 
-            prices_res = await db.execute(
-                select(Price).where(Price.company_id == company_id).order_by(desc(Price.trade_date)).limit(5)
-            )
-            prices = prices_res.scalars().all()
-            latest_price = float(prices[0].adj_close) if prices else None
-
-            fund_res = await db.execute(
-                select(FundamentalsQuarterly)
-                .where(FundamentalsQuarterly.company_id == company_id)
-                .order_by(desc(FundamentalsQuarterly.period_end))
-                .limit(20)
-            )
-            fundamentals = fund_res.scalars().all()
-            ratios = compute_ratios(fundamentals, prices) if fundamentals else None
-
-            exp_res = await db.execute(
-                select(Exposure, Event)
-                .join(Event, Exposure.event_id == Event.id)
-                .where(Exposure.company_id == company_id)
-                .order_by(desc(Exposure.exposure_score))
-            )
-            exposures = exp_res.all()
-
-            sources_data = []
-            # S1: Fundamentals & Price
-            price_str = f"${latest_price:,.2f}" if latest_price else "N/A"
-            ratio_summary = (
-                f"P/E TTM: {ratios.pe_ttm or 'N/M'}, Gross Margin: {ratios.gross_margin_pct or 'N/A'}%, "
-                f"FCF Margin: {ratios.fcf_margin_pct or 'N/A'}%, Debt/Equity: {ratios.debt_to_equity or 'N/A'}"
-                if ratios
-                else "No quarterly fundamentals ingested yet."
-            )
-            sources_data.append({
-                "citation_key": "S1",
-                "source_type": "fundamentals",
-                "source_id": f"company:{company.ticker}",
-                "title": f"{company.ticker} Verified Fundamentals & EOD Price",
-                "url": f"https://www.sec.gov/edgar/browse/?CIK={company.cik or ''}",
-                "excerpt": f"Latest EOD Price: {price_str}. {ratio_summary}",
-            })
-
-            # S2+: Geopolitical Exposures
-            exposure_lines = []
-            for idx, (exp, ev) in enumerate(exposures[:5], start=2):
-                key = f"S{idx}"
-                ev_summary = (exp.evidence_json or {}).get("summary", ev.summary)
-                sources_data.append({
-                    "citation_key": key,
-                    "source_type": "event_article",
-                    "source_id": str(ev.id),
-                    "title": f"{ev.title} ({ev.region}, Severity {ev.severity}/5)",
-                    "url": f"/events/{ev.id}",
-                    "excerpt": ev_summary,
-                })
-                exposure_lines.append(
-                    f"- **{ev.title}** ({ev.region}, Severity {ev.severity}/5) — Exposure Score: **{float(exp.exposure_score):.1f}/100** ({exp.direction}). {ev_summary} [{key}]"
+            prices = (
+                await db.execute(select(Price).where(Price.company_id == company_id).order_by(desc(Price.trade_date)).limit(5))
+            ).scalars().all()
+            fundamentals = (
+                await db.execute(
+                    select(FundamentalsQuarterly)
+                    .where(FundamentalsQuarterly.company_id == company_id)
+                    .order_by(desc(FundamentalsQuarterly.period_end))
+                    .limit(20)
                 )
-
-            if not exposure_lines:
-                exposure_lines.append(
-                    "- No active high-severity geopolitical events currently mapped to this ticker in the database [S1]."
+            ).scalars().all()
+            exposures = (
+                await db.execute(
+                    select(Exposure, Event)
+                    .join(Event, Exposure.event_id == Event.id)
+                    .where(Exposure.company_id == company_id)
+                    .order_by(desc(Exposure.exposure_score))
                 )
+            ).all()
 
-            markdown_body = f"""# {company.name} ({company.ticker}) — Geopolitical & Fundamental Research Brief
+            swarm_out = await run_report_swarm(company, prices, fundamentals, exposures)
+            critic_res = swarm_out["critic"]
 
-## 1. Executive Summary
-{company.name} ({company.ticker}) operates in the **{company.sector or 'Public Equities'}** sector ({company.industry or 'General'}). As of the latest market close, {company.ticker} traded at **{price_str}** [S1]. This brief synthesizes deterministic financial health metrics alongside active geopolitical and supply-chain event exposures [S1].
-
-## 2. Deterministic Financial Health
-All quantitative metrics below are computed directly from stored financial records [S1]:
-- **Latest Price:** {price_str} [S1]
-- **P/E (TTM):** {ratios.pe_ttm if ratios and ratios.pe_ttm else 'N/M'} [S1]
-- **EV / EBITDA:** {ratios.ev_ebitda if ratios and ratios.ev_ebitda else 'N/M'} [S1]
-- **Gross Margin (TTM):** {f'{ratios.gross_margin_pct}%' if ratios and ratios.gross_margin_pct is not None else 'N/A'} [S1]
-- **FCF Margin (TTM):** {f'{ratios.fcf_margin_pct}%' if ratios and ratios.fcf_margin_pct is not None else 'N/A'} [S1]
-- **Debt / Equity Proxy:** {ratios.debt_to_equity if ratios and ratios.debt_to_equity is not None else 'N/A'} [S1]
-
-## 3. Geopolitical & Supply-Chain Exposure Map
-{chr(10).join(exposure_lines)}
-
-## 4. Analytical Outlook & Uncertainty
-GeoLens monitors SEC EDGAR filings and GDELT event clusters continuously. Any shift in regional trade policy, freight routing, or commodity input costs could alter the exposure weights above [S1].
-
----
-*Disclaimer: This report is generated for research and educational purposes only. It does not constitute investment advice or a recommendation to buy or sell any security.*
-"""
-
-            critic_res = await critique_report(markdown_body, sources_data)
-
-            # Upsert / replace existing cache_key if force_refresh
-            existing_rep = await db.execute(select(Report).where(Report.cache_key == cache_key))
-            old = existing_rep.scalar_one_or_none()
-            if old:
-                await db.delete(old)
+            existing_rep = (await db.execute(select(Report).where(Report.cache_key == cache_key))).scalar_one_or_none()
+            if existing_rep:
+                await db.delete(existing_rep)
                 await db.flush()
 
             report = Report(
                 id=uuid.uuid4(),
                 company_id=company_id,
                 cache_key=cache_key,
-                title=f"{company.name} ({company.ticker}) — Geopolitical & Fundamental Brief",
-                markdown_body=markdown_body,
-                structured_json={"ticker": company.ticker, "critic": critic_res},
-                model_version="geolens-deterministic-v1",
-                prompt_hash=hashlib.sha256(markdown_body.encode()).hexdigest()[:16],
+                title=swarm_out["title"],
+                markdown_body=swarm_out["markdown_body"],
+                structured_json={
+                    "ticker": company.ticker,
+                    "critic": critic_res,
+                    "agent_trace": swarm_out["agent_trace"],
+                    "total_duration_ms": swarm_out["total_duration_ms"],
+                },
+                model_version=swarm_out["model_version"],
+                prompt_hash=hashlib.sha256(swarm_out["markdown_body"].encode()).hexdigest()[:16],
                 critic_passed=critic_res["passed"],
                 citation_coverage=round(critic_res["citation_coverage"] * 100, 2),
                 created_at=datetime.now(timezone.utc),
@@ -158,16 +92,16 @@ GeoLens monitors SEC EDGAR filings and GDELT event clusters continuously. Any sh
             db.add(report)
             await db.flush()
 
-            for s in sources_data:
+            for src in swarm_out["sources"]:
                 db.add(
                     ReportSourceModel(
                         report_id=report.id,
-                        citation_key=s["citation_key"],
-                        source_type=s["source_type"],
-                        source_id=s["source_id"],
-                        title=s["title"],
-                        url=s["url"],
-                        excerpt=s["excerpt"],
+                        citation_key=src["citation_key"],
+                        source_type=src["source_type"],
+                        source_id=src["source_id"],
+                        title=src["title"],
+                        url=src["url"],
+                        excerpt=src["excerpt"],
                     )
                 )
 
@@ -176,7 +110,7 @@ GeoLens monitors SEC EDGAR filings and GDELT event clusters continuously. Any sh
             job.completed_at = datetime.now(timezone.utc)
             await db.commit()
         except Exception as e:
-            logger.exception(f"In-process report generation failed: {e}")
+            logger.exception(f"Report swarm failed: {e}")
             job.status = "failed"
             job.error_message = str(e)
             job.completed_at = datetime.now(timezone.utc)
@@ -185,13 +119,14 @@ GeoLens monitors SEC EDGAR filings and GDELT event clusters continuously. Any sh
 
 @router.get("/")
 async def list_reports(limit: int = 20, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(
-        select(Report, Company)
-        .join(Company, Report.company_id == Company.id)
-        .order_by(desc(Report.created_at))
-        .limit(limit)
-    )
-    rows = result.all()
+    rows = (
+        await db.execute(
+            select(Report, Company)
+            .join(Company, Report.company_id == Company.id)
+            .order_by(desc(Report.created_at))
+            .limit(limit)
+        )
+    ).all()
     return [
         {
             "id": str(r.id),
@@ -215,17 +150,17 @@ async def enqueue_report(
     background_tasks: BackgroundTasks = None,
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(select(Company).where(Company.ticker == ticker.upper()))
-    company = result.scalar_one_or_none()
+    company = (await db.execute(select(Company).where(Company.ticker == ticker.upper()))).scalar_one_or_none()
     if not company:
         raise HTTPException(status_code=404, detail="Company not found")
 
     cache_key = hashlib.sha256(f"{company.id}:{company.ticker}".encode()).hexdigest()
     if not force_refresh:
-        cached = await db.execute(
-            select(Report).where(Report.cache_key == cache_key, Report.expires_at > datetime.now(timezone.utc))
-        )
-        cached_report = cached.scalar_one_or_none()
+        cached_report = (
+            await db.execute(
+                select(Report).where(Report.cache_key == cache_key, Report.expires_at > datetime.now(timezone.utc))
+            )
+        ).scalar_one_or_none()
         if cached_report:
             return {"job_id": None, "status": "cached", "cached_report_id": str(cached_report.id)}
 
@@ -256,8 +191,7 @@ async def get_job_status(job_id: str, db: AsyncSession = Depends(get_db)):
     except ValueError:
         raise HTTPException(status_code=404, detail="Invalid job ID")
 
-    result = await db.execute(select(Job).where(Job.id == job_uuid))
-    job = result.scalar_one_or_none()
+    job = (await db.execute(select(Job).where(Job.id == job_uuid))).scalar_one_or_none()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     return JobStatus(
@@ -277,12 +211,10 @@ async def get_report(report_id: str, db: AsyncSession = Depends(get_db)):
     except ValueError:
         raise HTTPException(status_code=404, detail="Invalid report ID")
 
-    result = await db.execute(select(Report).where(Report.id == rep_uuid))
-    report = result.scalar_one_or_none()
+    report = (await db.execute(select(Report).where(Report.id == rep_uuid))).scalar_one_or_none()
     if not report:
         raise HTTPException(status_code=404, detail="Report not found")
-    sources_result = await db.execute(select(ReportSourceModel).where(ReportSourceModel.report_id == report.id))
-    sources = sources_result.scalars().all()
+    sources = (await db.execute(select(ReportSourceModel).where(ReportSourceModel.report_id == report.id))).scalars().all()
     return ReportResponse(
         id=str(report.id),
         company_id=report.company_id,
@@ -312,8 +244,7 @@ async def download_report_pdf(report_id: str, db: AsyncSession = Depends(get_db)
     except ValueError:
         raise HTTPException(status_code=404, detail="Invalid report ID")
 
-    result = await db.execute(select(Report).where(Report.id == rep_uuid))
-    report = result.scalar_one_or_none()
+    report = (await db.execute(select(Report).where(Report.id == rep_uuid))).scalar_one_or_none()
     if not report:
         raise HTTPException(status_code=404, detail="Report not found")
 
